@@ -1,0 +1,187 @@
+diff --git a/mmdet/models/detectors/glip.py b/mmdet/models/detectors/glip.py
+index 45cfe7d3..65395de3 100644
+--- a/mmdet/models/detectors/glip.py
++++ b/mmdet/models/detectors/glip.py
+@@ -121,13 +121,27 @@ def create_positive_map(tokenized,
+ 
+     for j, tok_list in enumerate(tokens_positive):
+         for (beg, end) in tok_list:
++            # Some noisy datasets may contain empty / invalid spans
++            # (e.g. [0, 0]). Skip them instead of crashing.
++            try:
++                beg = int(beg)
++                end = int(end)
++            except Exception:
++                continue
++            if beg < 0 or end <= beg:
++                continue
++
+             try:
+                 beg_pos = tokenized.char_to_token(beg)
+-                end_pos = tokenized.char_to_token(end - 1)
+-            except Exception as e:
+-                print('beg:', beg, 'end:', end)
+-                print('token_positive:', tokens_positive)
+-                raise e
++            except Exception:
++                beg_pos = None
++            end_idx = end - 1
++            if end_idx < 0:
++                continue
++            try:
++                end_pos = tokenized.char_to_token(end_idx)
++            except Exception:
++                end_pos = None
+             if beg_pos is None:
+                 try:
+                     beg_pos = tokenized.char_to_token(beg + 1)
+@@ -137,8 +151,9 @@ def create_positive_map(tokenized,
+                     beg_pos = None
+             if end_pos is None:
+                 try:
+-                    end_pos = tokenized.char_to_token(end - 2)
+-                    if end_pos is None:
++                    if end - 2 >= beg:
++                        end_pos = tokenized.char_to_token(end - 2)
++                    if end_pos is None and end - 3 >= beg:
+                         end_pos = tokenized.char_to_token(end - 3)
+                 except Exception:
+                     end_pos = None
+diff --git a/mmdet/models/detectors/grounding_dino.py b/mmdet/models/detectors/grounding_dino.py
+index 4ec9d14e..ab6cd1fc 100644
+--- a/mmdet/models/detectors/grounding_dino.py
++++ b/mmdet/models/detectors/grounding_dino.py
+@@ -329,7 +329,7 @@ class GroundingDINO(DINO):
+             # for text encoder
+             memory_text=text_dict['embedded'],
+             text_attention_mask=~text_token_mask,
+-            position_ids=text_dict['position_ids'],
++            position_ids=text_dict.get('position_ids', None),
+             text_self_attention_masks=text_dict['masks'])
+         encoder_outputs_dict = dict(
+             memory=memory,
+diff --git a/mmdet/models/language_models/bert.py b/mmdet/models/language_models/bert.py
+index efb0f46b..ed21c93b 100644
+--- a/mmdet/models/language_models/bert.py
++++ b/mmdet/models/language_models/bert.py
+@@ -137,36 +137,52 @@ class BertModel(BaseModel):
+     def forward(self, captions: Sequence[str], **kwargs) -> dict:
+         """Forward function."""
+         device = next(self.language_backbone.parameters()).device
+-        tokenized = self.tokenizer.batch_encode_plus(
+-            captions,
++        tokenizer_kwargs = dict(
+             max_length=self.max_tokens,
+             padding='max_length' if self.pad_to_max else 'longest',
+             return_special_tokens_mask=True,
+             return_tensors='pt',
+-            truncation=True).to(device)
++            truncation=True)
++        # HF Transformers newer versions may remove `batch_encode_plus`.
++        if hasattr(self.tokenizer, 'batch_encode_plus'):
++            tokenized = self.tokenizer.batch_encode_plus(captions,
++                                                         **tokenizer_kwargs)
++        else:
++            tokenized = self.tokenizer(captions, **tokenizer_kwargs)
++        tokenized = tokenized.to(device)
+         input_ids = tokenized.input_ids
++        token_mask_2d = tokenized.attention_mask.bool()
+         if self.use_sub_sentence_represent:
+-            attention_mask, position_ids = \
++            text_self_attention_masks, position_ids = \
+                 generate_masks_with_special_tokens_and_transfer_map(
+                     tokenized, self.special_tokens)
+-            token_type_ids = tokenized['token_type_ids']
+-
++            attention_mask = token_mask_2d
++            token_type_ids = tokenized.get('token_type_ids', None)
++            text_self_attention_masks = text_self_attention_masks.bool()
+         else:
+-            attention_mask = tokenized.attention_mask
++            attention_mask = token_mask_2d
+             position_ids = None
+             token_type_ids = None
++            text_self_attention_masks = \
++                token_mask_2d[:, None, :] & token_mask_2d[:, :, None]
++            # Keep diagonal valid to avoid fully-masked rows (which can
++            # produce NaNs in MultiheadAttention softmax on padded tokens).
++            eye = torch.eye(
++                text_self_attention_masks.size(-1),
++                device=text_self_attention_masks.device,
++                dtype=torch.bool).unsqueeze(0)
++            text_self_attention_masks = text_self_attention_masks | eye
+ 
+         tokenizer_input = {
+             'input_ids': input_ids,
+             'attention_mask': attention_mask,
+             'position_ids': position_ids,
+-            'token_type_ids': token_type_ids
++            'token_type_ids': token_type_ids,
++            'text_self_attention_masks': text_self_attention_masks
+         }
+         language_dict_features = self.language_backbone(tokenizer_input)
+-        if self.use_sub_sentence_represent:
+-            language_dict_features['position_ids'] = position_ids
+-            language_dict_features[
+-                'text_token_mask'] = tokenized.attention_mask.bool()
++        language_dict_features['position_ids'] = position_ids
++        language_dict_features['text_token_mask'] = token_mask_2d
+         return language_dict_features
+ 
+ 
+@@ -203,6 +219,11 @@ class BertEncoder(nn.Module):
+ 
+     def forward(self, x) -> dict:
+         mask = x['attention_mask']
++        if mask is not None and not (torch.is_floating_point(mask) or mask.dtype == torch.bool):
++            mask = mask.to(dtype=torch.bool)
++        self_attn_mask = x.get('text_self_attention_masks', mask)
++        if self_attn_mask is not None and not (torch.is_floating_point(self_attn_mask) or self_attn_mask.dtype == torch.bool):
++            self_attn_mask = self_attn_mask.to(dtype=torch.bool)
+ 
+         outputs = self.model(
+             input_ids=x['input_ids'],
+@@ -225,7 +246,7 @@ class BertEncoder(nn.Module):
+ 
+         results = {
+             'embedded': embedded,
+-            'masks': mask,
++            'masks': self_attn_mask,
+             'hidden': encoded_layers[-1]
+         }
+         return results
+diff --git a/mmdet/models/task_modules/assigners/hungarian_assigner.py b/mmdet/models/task_modules/assigners/hungarian_assigner.py
+index a6745a36..9636f615 100644
+--- a/mmdet/models/task_modules/assigners/hungarian_assigner.py
++++ b/mmdet/models/task_modules/assigners/hungarian_assigner.py
+@@ -1,5 +1,6 @@
+ # Copyright (c) OpenMMLab. All rights reserved.
+ from typing import List, Optional, Union
++import warnings
+ 
+ import torch
+ from mmengine import ConfigDict
+@@ -119,8 +120,23 @@ class HungarianAssigner(BaseAssigner):
+                 pred_instances=pred_instances,
+                 gt_instances=gt_instances,
+                 img_meta=img_meta)
++            if not torch.isfinite(cost).all():
++                num_invalid = (~torch.isfinite(cost)).sum().item()
++                warnings.warn(
++                    f'Non-finite entries detected in '
++                    f'{match_cost.__class__.__name__} cost matrix: '
++                    f'{num_invalid} elements. Replacing with large positive '
++                    f'cost to keep Hungarian matching stable.')
++                cost = torch.nan_to_num(cost, nan=1e8, posinf=1e8, neginf=1e8)
+             cost_list.append(cost)
+         cost = torch.stack(cost_list).sum(dim=0)
++        if not torch.isfinite(cost).all():
++            num_invalid = (~torch.isfinite(cost)).sum().item()
++            warnings.warn(
++                f'Non-finite entries detected in aggregated Hungarian cost '
++                f'matrix: {num_invalid} elements. Replacing with large '
++                f'positive cost.')
++            cost = torch.nan_to_num(cost, nan=1e8, posinf=1e8, neginf=1e8)
+ 
+         # 3. do Hungarian matching on CPU using linear_sum_assignment
+         cost = cost.detach().cpu()

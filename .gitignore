@@ -1,0 +1,25 @@
+# Large local assets (do not commit)
+data/
+resources/
+outputs/
+
+# Third-party source checkouts (recreate via bootstrap script)
+mmcv/
+mmdetection/
+
+# Training artifacts
+*.pth
+*.pt
+*.ckpt
+*.bin
+*.log
+*.tmp
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/
