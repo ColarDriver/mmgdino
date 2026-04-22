@@ -10,6 +10,7 @@ Pipeline:
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -22,6 +23,25 @@ def _run(cmd, cwd=None, env=None):
 
 def _resolve(path_str: str) -> str:
     return str(Path(path_str).expanduser().resolve())
+
+
+def _resolve_executable(exe: str) -> str:
+    p = Path(exe).expanduser()
+    # Treat values containing path separators as file paths.
+    if p.is_absolute() or "/" in exe or "\\" in exe:
+        return str(p.resolve())
+    found = shutil.which(exe)
+    if found:
+        return found
+    raise FileNotFoundError(f"Executable not found in PATH: {exe}")
+
+
+def _infer_gpus_from_visible(default: int = 1) -> int:
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if not visible:
+        return default
+    devs = [x.strip() for x in visible.split(",") if x.strip()]
+    return len(devs) if devs else default
 
 
 def _prepare_safe_load_from(checkpoint_path: str, tmp_data_dir: Path) -> str:
@@ -75,15 +95,17 @@ def _prepare_safe_load_from(checkpoint_path: str, tmp_data_dir: Path) -> str:
 def parse_args():
     default_root = Path(__file__).resolve().parents[1]
     default_tmp = default_root / "data" / "mmgdino_data"
+    default_data = default_root / "data"
+    default_gdino = default_data / "gdino"
 
     parser = argparse.ArgumentParser(description="Train MM-GDINO on AndroidControl.")
     parser.add_argument("--python-bin", default=os.environ.get("PYTHON_BIN", sys.executable))
     parser.add_argument("--repo-root", default=os.environ.get("REPO_ROOT", str(default_root)))
     parser.add_argument("--mmdet-root", default=os.environ.get("MMDET_ROOT", str(default_root / "mmdetection")))
 
-    parser.add_argument("--train-jsonl", default=os.environ.get("TRAIN_JSONL", "/workspace/GUIdeRL/data/gdino/androidcontrol_train.jsonl"))
-    parser.add_argument("--val-jsonl", default=os.environ.get("VAL_JSONL", "/workspace/GUIdeRL/data/gdino/androidcontrol_val.jsonl"))
-    parser.add_argument("--img-root", default=os.environ.get("IMG_ROOT", "/workspace/GUIdeRL/data/AndroidControl/tfrecord/images"))
+    parser.add_argument("--train-jsonl", default=os.environ.get("TRAIN_JSONL", str(default_gdino / "androidcontrol_train.jsonl")))
+    parser.add_argument("--val-jsonl", default=os.environ.get("VAL_JSONL", str(default_gdino / "androidcontrol_val.jsonl")))
+    parser.add_argument("--img-root", default=os.environ.get("IMG_ROOT", str(default_data / "AndroidControl" / "tfrecord" / "images")))
     parser.add_argument("--checkpoint", default=os.environ.get("MMGDINO_CKPT", str(default_root / "resources" / "grounding_dino_swin-l_pretrain_all-56d69e78.pth")))
     parser.add_argument(
         "--text-model-name",
@@ -91,12 +113,12 @@ def parse_args():
     )
 
     parser.add_argument("--tmp-data-dir", default=os.environ.get("TMP_DATA_DIR", str(default_tmp)))
-    parser.add_argument("--train-jsonl-mm", default=os.environ.get("TRAIN_JSONL_MM", ""))
-    parser.add_argument("--val-jsonl-mm", default=os.environ.get("VAL_JSONL_MM", ""))
+    parser.add_argument("--train-jsonl-mm", default=os.environ.get("TRAIN_JSONL_MM", str(default_gdino / "androidcontrol_train_mmgdino_vg.jsonl")))
+    parser.add_argument("--val-jsonl-mm", default=os.environ.get("VAL_JSONL_MM", str(default_gdino / "androidcontrol_val_mmgdino_vg.jsonl")))
     parser.add_argument("--cfg-out", default=os.environ.get("MMDET_CFG_OUT", ""))
 
     parser.add_argument("--work-dir", default=os.environ.get("WORK_DIR", str(default_root / "outputs" / "mmgdino_androidcontrol_swinl")))
-    parser.add_argument("--batch-size", type=int, default=int(os.environ.get("BATCH_SIZE", "2")))
+    parser.add_argument("--batch-size", type=int, default=int(os.environ.get("BATCH_SIZE", "1")))
     parser.add_argument("--num-workers", type=int, default=int(os.environ.get("NUM_WORKERS", "4")))
     parser.add_argument("--max-iters", type=int, default=int(os.environ.get("MAX_ITERS", "20000")))
     parser.add_argument("--save-interval", type=int, default=int(os.environ.get("SAVE_INTERVAL", "500")))
@@ -106,8 +128,13 @@ def parse_args():
     parser.add_argument("--language-lr-mult", type=float, default=float(os.environ.get("LANGUAGE_LR_MULT", "0.1")))
     parser.add_argument("--seed", type=int, default=int(os.environ.get("SEED", "42")))
     parser.add_argument("--encoder-num-cp", type=int, default=int(os.environ.get("ENCODER_NUM_CP", "0")))
+    parser.add_argument("--backbone-with-cp", type=int, default=int(os.environ.get("BACKBONE_WITH_CP", "1")))
 
-    parser.add_argument("--gpus", type=int, default=int(os.environ.get("GPUS", "4")))
+    parser.add_argument(
+        "--gpus",
+        type=int,
+        default=int(os.environ.get("GPUS", str(_infer_gpus_from_visible(default=1)))),
+    )
     parser.add_argument("--nnodes", type=int, default=int(os.environ.get("NNODES", "1")))
     parser.add_argument("--node-rank", type=int, default=int(os.environ.get("NODE_RANK", "0")))
     parser.add_argument("--master-addr", default=os.environ.get("MASTER_ADDR", "127.0.0.1"))
@@ -119,6 +146,17 @@ def parse_args():
 
 def main():
     args = parse_args()
+    if args.gpus <= 0:
+        raise ValueError(f"--gpus must be >= 1, got {args.gpus}")
+    if args.encoder_num_cp > 0:
+        try:
+            from fairscale.nn.checkpoint import checkpoint_wrapper  # noqa: F401
+        except Exception:  # noqa: BLE001
+            print(
+                "[WARN] ENCODER_NUM_CP > 0 requires fairscale, but fairscale is not available. "
+                "Falling back to ENCODER_NUM_CP=0."
+            )
+            args.encoder_num_cp = 0
 
     script_dir = Path(__file__).resolve().parent
     repo_root = Path(_resolve(args.repo_root))
@@ -135,7 +173,7 @@ def main():
     val_jsonl_mm = Path(_resolve(args.val_jsonl_mm)) if args.val_jsonl_mm else tmp_data_dir / "androidcontrol_val_mmgdino_vg.jsonl"
     cfg_out = Path(_resolve(args.cfg_out)) if args.cfg_out else tmp_data_dir / "mmgdino_androidcontrol_swinl_finetune.py"
 
-    python_bin = _resolve(args.python_bin)
+    python_bin = _resolve_executable(args.python_bin)
     safe_load_from = _prepare_safe_load_from(args.checkpoint, tmp_data_dir)
 
     # 1) convert jsonl
@@ -199,6 +237,8 @@ def main():
             str(args.seed),
             "--encoder-num-cp",
             str(args.encoder_num_cp),
+            "--backbone-with-cp",
+            str(args.backbone_with_cp),
         ]
     )
 

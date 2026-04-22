@@ -34,7 +34,7 @@ def parse_args():
         default="",
         help="Optional init checkpoint path. Default: same as --checkpoint",
     )
-    parser.add_argument("--batch-size", type=int, default=2, help="Per-GPU batch size")
+    parser.add_argument("--batch-size", type=int, default=1, help="Per-GPU batch size")
     parser.add_argument("--num-workers", type=int, default=4, help="Dataloader workers per GPU")
     parser.add_argument("--max-iters", type=int, default=20000, help="Iter-based training max_iters")
     parser.add_argument("--save-interval", type=int, default=500, help="Checkpoint save interval (iters)")
@@ -65,6 +65,12 @@ def parse_args():
         default=0,
         help="GroundingDINO encoder checkpoint-wrapped layer count. "
              "Set 0 to avoid fairscale dependency.",
+    )
+    parser.add_argument(
+        "--backbone-with-cp",
+        type=int,
+        default=1,
+        help="Enable Swin backbone activation checkpointing (0/1).",
     )
     return parser.parse_args()
 
@@ -173,6 +179,8 @@ randomness = dict(seed={int(args.seed)}, deterministic=False)
 # Avoid fairscale requirement unless user explicitly needs checkpoint_wrapper.
 # Keep original model dict and only patch encoder.num_cp.
 model['encoder']['num_cp'] = {int(args.encoder_num_cp)}
+# Swin backbone activation checkpointing (torch.utils.checkpoint) to reduce VRAM.
+model['backbone']['with_cp'] = {bool(int(args.backbone_with_cp))}
 # Newer transformers versions are incompatible with GDINO's 3D sub-sentence
 # attention mask path; force standard 2D mask path for stable training.
 model['language_model']['use_sub_sentence_represent'] = False
@@ -243,6 +251,7 @@ def main():
                 "save_interval": args.save_interval,
                 "lr": args.lr,
                 "encoder_num_cp": args.encoder_num_cp,
+                "backbone_with_cp": bool(int(args.backbone_with_cp)),
                 "text_model_name": text_model_name if text_model_name else "(inherit from checkpoint cfg)",
             },
             ensure_ascii=False,

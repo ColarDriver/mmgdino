@@ -6,22 +6,24 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
+DATA_ROOT="${DATA_ROOT:-${REPO_ROOT}/data}"
+GDINO_ROOT="${GDINO_ROOT:-${DATA_ROOT}/gdino}"
 
 PYTHON_BIN="${PYTHON_BIN:-python}"
 MMDET_ROOT="${MMDET_ROOT:-${REPO_ROOT}/mmdetection}"
-CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-4,5,6,7}"
+CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 export CUDA_VISIBLE_DEVICES
 
-TRAIN_JSONL="${TRAIN_JSONL:-/workspace/GUIdeRL/data/gdino/androidcontrol_train.jsonl}"
-VAL_JSONL="${VAL_JSONL:-/workspace/GUIdeRL/data/gdino/androidcontrol_val.jsonl}"
-IMG_ROOT="${IMG_ROOT:-/workspace/GUIdeRL/data/AndroidControl/tfrecord/images}"
+TRAIN_JSONL="${TRAIN_JSONL:-${GDINO_ROOT}/androidcontrol_train.jsonl}"
+VAL_JSONL="${VAL_JSONL:-${GDINO_ROOT}/androidcontrol_val.jsonl}"
+IMG_ROOT="${IMG_ROOT:-${DATA_ROOT}/AndroidControl/tfrecord/images}"
 
 MMGDINO_CKPT="${MMGDINO_CKPT:-${REPO_ROOT}/resources/grounding_dino_swin-l_pretrain_all-56d69e78.pth}"
 TEXT_MODEL_NAME="${TEXT_MODEL_NAME:-${REPO_ROOT}/resources/bert-base-uncased}"
 
 TMP_DATA_DIR="${TMP_DATA_DIR:-${REPO_ROOT}/data/mmgdino_data}"
-TRAIN_JSONL_MM="${TRAIN_JSONL_MM:-${TMP_DATA_DIR}/androidcontrol_train_mmgdino_vg.jsonl}"
-VAL_JSONL_MM="${VAL_JSONL_MM:-${TMP_DATA_DIR}/androidcontrol_val_mmgdino_vg.jsonl}"
+TRAIN_JSONL_MM="${TRAIN_JSONL_MM:-${GDINO_ROOT}/androidcontrol_train_mmgdino_vg.jsonl}"
+VAL_JSONL_MM="${VAL_JSONL_MM:-${GDINO_ROOT}/androidcontrol_val_mmgdino_vg.jsonl}"
 MMDET_CFG_OUT="${MMDET_CFG_OUT:-${TMP_DATA_DIR}/mmgdino_androidcontrol_swinl_finetune.py}"
 
 WORK_DIR="${WORK_DIR:-${REPO_ROOT}/outputs/mmgdino_androidcontrol_swinl}"
@@ -35,7 +37,8 @@ NODE_RANK="${NODE_RANK:-0}"
 MASTER_ADDR="${MASTER_ADDR:-127.0.0.1}"
 MASTER_PORT="${MASTER_PORT:-29600}"
 
-BATCH_SIZE="${BATCH_SIZE:-2}"          # per GPU
+BATCH_SIZE="${BATCH_SIZE:-1}"          # per GPU (single-GPU friendly default)
+GRAD_ACCUM_STEPS="${GRAD_ACCUM_STEPS:-8}"
 NUM_WORKERS="${NUM_WORKERS:-4}"        # per GPU
 MAX_ITERS="${MAX_ITERS:-20000}"
 SAVE_INTERVAL="${SAVE_INTERVAL:-500}"
@@ -44,10 +47,11 @@ LR="${LR:-5e-5}"
 BACKBONE_LR_MULT="${BACKBONE_LR_MULT:-0.1}"
 LANGUAGE_LR_MULT="${LANGUAGE_LR_MULT:-0.1}"
 SEED="${SEED:-42}"
-ENCODER_NUM_CP="${ENCODER_NUM_CP:-0}"
+ENCODER_NUM_CP="${ENCODER_NUM_CP:-0}"  # requires fairscale if > 0
+BACKBONE_WITH_CP="${BACKBONE_WITH_CP:-1}"
 
-if [[ ! -x "${PYTHON_BIN}" ]]; then
-  echo "ERROR: python not found: ${PYTHON_BIN}"
+if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
+  echo "ERROR: python command not found: ${PYTHON_BIN}"
   exit 1
 fi
 
@@ -66,6 +70,7 @@ fi
   --cfg-out "${MMDET_CFG_OUT}" \
   --work-dir "${WORK_DIR}" \
   --batch-size "${BATCH_SIZE}" \
+  --grad-accum-steps "${GRAD_ACCUM_STEPS}" \
   --num-workers "${NUM_WORKERS}" \
   --max-iters "${MAX_ITERS}" \
   --save-interval "${SAVE_INTERVAL}" \
@@ -75,6 +80,7 @@ fi
   --language-lr-mult "${LANGUAGE_LR_MULT}" \
   --seed "${SEED}" \
   --encoder-num-cp "${ENCODER_NUM_CP}" \
+  --backbone-with-cp "${BACKBONE_WITH_CP}" \
   --gpus "${GPUS}" \
   --nnodes "${NNODES}" \
   --node-rank "${NODE_RANK}" \
