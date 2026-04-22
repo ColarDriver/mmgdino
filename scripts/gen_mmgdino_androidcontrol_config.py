@@ -35,6 +35,18 @@ def parse_args():
         help="Optional init checkpoint path. Default: same as --checkpoint",
     )
     parser.add_argument("--batch-size", type=int, default=1, help="Per-GPU batch size")
+    parser.add_argument(
+        "--grad-accum-steps",
+        type=int,
+        default=1,
+        help="Gradient accumulation steps (effective batch multiplier).",
+    )
+    parser.add_argument(
+        "--amp",
+        type=int,
+        default=1,
+        help="Enable AMP mixed precision (0/1).",
+    )
     parser.add_argument("--num-workers", type=int, default=4, help="Dataloader workers per GPU")
     parser.add_argument("--max-iters", type=int, default=20000, help="Iter-based training max_iters")
     parser.add_argument("--save-interval", type=int, default=500, help="Checkpoint save interval (iters)")
@@ -100,6 +112,8 @@ def _build_override_text(args: argparse.Namespace) -> str:
         text_model_name = _as_posix_path(text_model_name) if text_model_name.startswith("/") else text_model_name
 
     max_iters = int(args.max_iters)
+    grad_accum_steps = int(args.grad_accum_steps)
+    amp_enabled = bool(int(args.amp))
     warmup_iters = max(100, min(1000, max_iters // 20))
     milestone = max(1, int(max_iters * 0.8))
     val_interval = max_iters + 1  # disable val loop by interval trick
@@ -152,9 +166,10 @@ train_cfg = dict(
 )
 
 optim_wrapper = dict(
-    type='OptimWrapper',
+    type={('AmpOptimWrapper' if amp_enabled else 'OptimWrapper')!r},
     optimizer=dict(type='AdamW', lr={float(args.lr)}, weight_decay=0.0001),
     clip_grad=dict(max_norm=0.1, norm_type=2),
+    accumulative_counts={grad_accum_steps},
     paramwise_cfg=dict(
         custom_keys=dict(
             absolute_pos_embed=dict(decay_mult=0.0),
@@ -247,6 +262,8 @@ def main():
                 "img_root": _as_posix_path(args.img_root),
                 "work_dir": _as_posix_path(args.work_dir),
                 "batch_size": args.batch_size,
+                "grad_accum_steps": args.grad_accum_steps,
+                "amp": bool(int(args.amp)),
                 "max_iters": args.max_iters,
                 "save_interval": args.save_interval,
                 "lr": args.lr,

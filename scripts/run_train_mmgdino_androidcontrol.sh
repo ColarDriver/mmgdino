@@ -39,6 +39,7 @@ MASTER_PORT="${MASTER_PORT:-29600}"
 
 BATCH_SIZE="${BATCH_SIZE:-1}"          # per GPU (single-GPU friendly default)
 GRAD_ACCUM_STEPS="${GRAD_ACCUM_STEPS:-8}"
+ENABLE_AMP="${ENABLE_AMP:-1}"
 NUM_WORKERS="${NUM_WORKERS:-4}"        # per GPU
 MAX_ITERS="${MAX_ITERS:-20000}"
 SAVE_INTERVAL="${SAVE_INTERVAL:-500}"
@@ -49,6 +50,8 @@ LANGUAGE_LR_MULT="${LANGUAGE_LR_MULT:-0.1}"
 SEED="${SEED:-42}"
 ENCODER_NUM_CP="${ENCODER_NUM_CP:-0}"  # requires fairscale if > 0
 BACKBONE_WITH_CP="${BACKBONE_WITH_CP:-1}"
+PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
+export PYTORCH_CUDA_ALLOC_CONF
 
 if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
   echo "ERROR: python command not found: ${PYTHON_BIN}"
@@ -71,6 +74,7 @@ fi
   --work-dir "${WORK_DIR}" \
   --batch-size "${BATCH_SIZE}" \
   --grad-accum-steps "${GRAD_ACCUM_STEPS}" \
+  --amp "${ENABLE_AMP}" \
   --num-workers "${NUM_WORKERS}" \
   --max-iters "${MAX_ITERS}" \
   --save-interval "${SAVE_INTERVAL}" \

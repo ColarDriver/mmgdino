@@ -119,6 +119,8 @@ def parse_args():
 
     parser.add_argument("--work-dir", default=os.environ.get("WORK_DIR", str(default_root / "outputs" / "mmgdino_androidcontrol_swinl")))
     parser.add_argument("--batch-size", type=int, default=int(os.environ.get("BATCH_SIZE", "1")))
+    parser.add_argument("--grad-accum-steps", type=int, default=int(os.environ.get("GRAD_ACCUM_STEPS", "1")))
+    parser.add_argument("--amp", type=int, default=int(os.environ.get("ENABLE_AMP", "1")))
     parser.add_argument("--num-workers", type=int, default=int(os.environ.get("NUM_WORKERS", "4")))
     parser.add_argument("--max-iters", type=int, default=int(os.environ.get("MAX_ITERS", "20000")))
     parser.add_argument("--save-interval", type=int, default=int(os.environ.get("SAVE_INTERVAL", "500")))
@@ -148,6 +150,8 @@ def main():
     args = parse_args()
     if args.gpus <= 0:
         raise ValueError(f"--gpus must be >= 1, got {args.gpus}")
+    if args.grad_accum_steps <= 0:
+        raise ValueError(f"--grad-accum-steps must be >= 1, got {args.grad_accum_steps}")
     if args.encoder_num_cp > 0:
         try:
             from fairscale.nn.checkpoint import checkpoint_wrapper  # noqa: F401
@@ -219,6 +223,10 @@ def main():
             args.text_model_name,
             "--batch-size",
             str(args.batch_size),
+            "--grad-accum-steps",
+            str(args.grad_accum_steps),
+            "--amp",
+            str(args.amp),
             "--num-workers",
             str(args.num_workers),
             "--max-iters",
